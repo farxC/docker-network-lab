@@ -59,3 +59,58 @@ if ! diff -u "$TEMP_DIR/expected" "$TEMP_DIR/actual"; then
 fi
 
 printf 'ok - Docker lab topology is correct and all containers are running\n'
+
+ping_status() {
+  container=$1
+  target=$2
+  if ! docker exec "$container" sh -c 'command -v ping >/dev/null 2>&1'; then
+    printf 'tool-missing'
+  elif docker exec "$container" ping -c 1 -W 1 "$target" >/dev/null 2>&1; then
+    printf 'reachable'
+  else
+    printf 'blocked'
+  fi
+}
+
+http_status() {
+  container=$1
+  target=$2
+  attempts=${3:-1}
+  if ! docker exec "$container" sh -c 'command -v curl >/dev/null 2>&1'; then
+    printf 'tool-missing'
+    return
+  fi
+  attempt=1
+  while [ "$attempt" -le "$attempts" ]; do
+    if docker exec "$container" curl --silent --show-error --fail \
+      --connect-timeout 2 --max-time 2 "$target" >/dev/null 2>&1; then
+      printf 'reachable'
+      return
+    fi
+    attempt=$((attempt + 1))
+    [ "$attempt" -gt "$attempts" ] || sleep 1
+  done
+  printf 'blocked'
+}
+
+back_server_ip=$(docker container inspect --format '{{(index .NetworkSettings.Networks "lab_back").IPAddress}}' back-server)
+
+{
+  printf 'front-client -> gateway: %s\n' "$(ping_status front-client gateway)"
+  printf 'back-client -> back-server: %s\n' "$(http_status back-client http://back-server 5)"
+  printf 'front-client -> back-server by name: %s\n' "$(http_status front-client http://back-server 1)"
+  printf 'front-client -> back-server by IP: %s\n' "$(http_status front-client "http://$back_server_ip" 1)"
+} >"$TEMP_DIR/connectivity-actual"
+
+cat >"$TEMP_DIR/connectivity-expected" <<'EOF'
+front-client -> gateway: reachable
+back-client -> back-server: reachable
+front-client -> back-server by name: blocked
+front-client -> back-server by IP: blocked
+EOF
+
+if ! diff -u "$TEMP_DIR/connectivity-expected" "$TEMP_DIR/connectivity-actual"; then
+  fail "same-network communication or cross-network isolation differs from the expected behavior"
+fi
+
+printf 'ok - same-network communication works and direct cross-network access is blocked\n'

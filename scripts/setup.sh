@@ -9,6 +9,7 @@ LABEL="$LABEL_KEY=$LABEL_VALUE"
 CONTAINERS="front-client gateway back-server back-client"
 NETWORKS="lab_front lab_back"
 SETUP_COMPLETE=false
+MUTATION_STARTED=false
 
 container_label() {
   docker container inspect --format "{{ index .Config.Labels \"$LABEL_KEY\" }}" "$1" 2>/dev/null || true
@@ -21,7 +22,7 @@ network_label() {
 rollback_on_failure() {
   status=$?
   trap - EXIT INT TERM
-  if [ "$status" -ne 0 ] && [ "$SETUP_COMPLETE" != true ]; then
+  if [ "$status" -ne 0 ] && [ "$SETUP_COMPLETE" != true ] && [ "$MUTATION_STARTED" = true ]; then
     printf 'Setup failed; rolling back resources created by this lab.\n' >&2
     "$ROOT_DIR/scripts/cleanup.sh" >/dev/null 2>&1 || true
   fi
@@ -56,19 +57,22 @@ for network in $NETWORKS; do
   fi
 done
 
+docker build --tag docker-network-lab-client:local "$ROOT_DIR/client"
+
+MUTATION_STARTED=true
 "$ROOT_DIR/scripts/cleanup.sh" >/dev/null
 
 docker network create --driver bridge --label "$LABEL" lab_front >/dev/null
 docker network create --driver bridge --label "$LABEL" lab_back >/dev/null
 
 docker run --detach --name front-client --label "$LABEL" --network lab_front \
-  alpine:3.20 sh -c 'while :; do sleep 3600; done' >/dev/null
+  docker-network-lab-client:local >/dev/null
 docker run --detach --name gateway --label "$LABEL" --network lab_front \
   alpine:3.20 sh -c 'while :; do sleep 3600; done' >/dev/null
 docker run --detach --name back-server --label "$LABEL" --network lab_back \
   nginx:alpine >/dev/null
 docker run --detach --name back-client --label "$LABEL" --network lab_back \
-  alpine:3.20 sh -c 'while :; do sleep 3600; done' >/dev/null
+  docker-network-lab-client:local >/dev/null
 
 docker network connect lab_back gateway
 
