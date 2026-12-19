@@ -1,0 +1,61 @@
+#!/bin/sh
+
+set -eu
+
+ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+TEMP_DIR=$(mktemp -d)
+
+cleanup() {
+  if [ -x "$ROOT_DIR/scripts/cleanup.sh" ]; then
+    "$ROOT_DIR/scripts/cleanup.sh" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$TEMP_DIR"
+}
+trap cleanup EXIT INT TERM
+
+fail() {
+  printf 'not ok - %s\n' "$1" >&2
+  exit 1
+}
+
+[ -x "$ROOT_DIR/scripts/setup.sh" ] || fail "scripts/setup.sh is missing or not executable"
+
+"$ROOT_DIR/scripts/setup.sh"
+
+network_members() {
+  docker network inspect --format '{{range .Containers}}{{println .Name}}{{end}}' "$1" |
+    sed '/^$/d' |
+    sort |
+    paste -sd ',' -
+}
+
+{
+  printf 'lab containers: %s\n' "$(docker ps -a --filter label=edu.docker-network-lab=true --format '{{.Names}}' | sort | paste -sd ',' -)"
+  printf 'lab networks: %s\n' "$(docker network ls --filter label=edu.docker-network-lab=true --format '{{.Name}}' | sort | paste -sd ',' -)"
+  printf 'lab_front driver: %s\n' "$(docker network inspect --format '{{.Driver}}' lab_front)"
+  printf 'lab_front members: %s\n' "$(network_members lab_front)"
+  printf 'lab_back driver: %s\n' "$(docker network inspect --format '{{.Driver}}' lab_back)"
+  printf 'lab_back members: %s\n' "$(network_members lab_back)"
+  for container in back-client back-server front-client gateway; do
+    printf '%s state: %s\n' "$container" "$(docker inspect --format '{{.State.Status}}' "$container")"
+  done
+} >"$TEMP_DIR/actual"
+
+cat >"$TEMP_DIR/expected" <<'EOF'
+lab containers: back-client,back-server,front-client,gateway
+lab networks: lab_back,lab_front
+lab_front driver: bridge
+lab_front members: front-client,gateway
+lab_back driver: bridge
+lab_back members: back-client,back-server,gateway
+back-client state: running
+back-server state: running
+front-client state: running
+gateway state: running
+EOF
+
+if ! diff -u "$TEMP_DIR/expected" "$TEMP_DIR/actual"; then
+  fail "the Docker lab topology differs from the expected structure"
+fi
+
+printf 'ok - Docker lab topology is correct and all containers are running\n'
