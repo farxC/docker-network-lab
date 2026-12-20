@@ -114,3 +114,58 @@ if ! diff -u "$TEMP_DIR/connectivity-expected" "$TEMP_DIR/connectivity-actual"; 
 fi
 
 printf 'ok - same-network communication works and direct cross-network access is blocked\n'
+
+gateway_forwarder_status() {
+  command_line=$(docker exec gateway sh -c "tr '\\000' ' ' </proc/1/cmdline" 2>/dev/null |
+    tr -s ' ' |
+    sed 's/^ //; s/ $//')
+  case "$command_line" in
+    *socat*TCP-LISTEN:8080*TCP:back-server:80*)
+      printf 'socat TCP-LISTEN:8080 -> back-server:80'
+      ;;
+    *)
+      printf 'not-configured (%s)' "$command_line"
+      ;;
+  esac
+}
+
+forwarded_body() {
+  if ! docker exec front-client sh -c 'command -v curl >/dev/null 2>&1'; then
+    printf 'tool-missing'
+    return
+  fi
+  attempt=1
+  last_body='unavailable'
+  while [ "$attempt" -le 5 ]; do
+    if body=$(docker exec front-client curl --silent --show-error --fail \
+      --connect-timeout 2 --max-time 2 http://gateway:8080 2>/dev/null); then
+      last_body=$(printf '%s' "$body" | tr -d '\r\n')
+      if [ "$last_body" = 'BACK_SERVER_OK' ]; then
+        printf '%s' "$last_body"
+        return
+      fi
+    fi
+    attempt=$((attempt + 1))
+    [ "$attempt" -gt 5 ] || sleep 1
+  done
+  printf '%s' "$last_body"
+}
+
+{
+  printf 'gateway forwarder: %s\n' "$(gateway_forwarder_status)"
+  printf 'front-client -> gateway:8080 body: %s\n' "$(forwarded_body)"
+  printf 'front-client -> back-server by IP after forwarding: %s\n' \
+    "$(http_status front-client "http://$back_server_ip" 1)"
+} >"$TEMP_DIR/forwarding-actual"
+
+cat >"$TEMP_DIR/forwarding-expected" <<'EOF'
+gateway forwarder: socat TCP-LISTEN:8080 -> back-server:80
+front-client -> gateway:8080 body: BACK_SERVER_OK
+front-client -> back-server by IP after forwarding: blocked
+EOF
+
+if ! diff -u "$TEMP_DIR/forwarding-expected" "$TEMP_DIR/forwarding-actual"; then
+  fail "explicit gateway forwarding differs from the expected behavior"
+fi
+
+printf 'ok - gateway explicitly forwards to the isolated back-server\n'

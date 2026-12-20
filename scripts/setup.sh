@@ -58,6 +58,8 @@ for network in $NETWORKS; do
 done
 
 docker build --tag docker-network-lab-client:local "$ROOT_DIR/client"
+docker build --tag docker-network-lab-gateway:local "$ROOT_DIR/gateway"
+docker build --tag docker-network-lab-server:local "$ROOT_DIR/server"
 
 MUTATION_STARTED=true
 "$ROOT_DIR/scripts/cleanup.sh" >/dev/null
@@ -67,14 +69,15 @@ docker network create --driver bridge --label "$LABEL" lab_back >/dev/null
 
 docker run --detach --name front-client --label "$LABEL" --network lab_front \
   docker-network-lab-client:local >/dev/null
-docker run --detach --name gateway --label "$LABEL" --network lab_front \
-  alpine:3.20 sh -c 'while :; do sleep 3600; done' >/dev/null
+docker create --name gateway --label "$LABEL" --network lab_front \
+  docker-network-lab-gateway:local >/dev/null
+docker network connect lab_back gateway
 docker run --detach --name back-server --label "$LABEL" --network lab_back \
-  nginx:alpine >/dev/null
+  docker-network-lab-server:local >/dev/null
 docker run --detach --name back-client --label "$LABEL" --network lab_back \
   docker-network-lab-client:local >/dev/null
 
-docker network connect lab_back gateway
+docker start gateway >/dev/null
 
 SETUP_COMPLETE=true
 printf 'Docker network lab is running.\n'
